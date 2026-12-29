@@ -218,17 +218,42 @@ struct
   fun ahoCorasick pats text =
     let
       val pv = Vector.fromList pats
-      val np = Vector.length pv
       val patLen = Vector.map String.size pv
-      (* total real nodes bound: 1 + sum of (non-empty) pattern lengths *)
-      val maxNodes = Vector.foldl (fn (s, a) => a + String.size s) 1 pv
-      val goto = Array.array (maxNodes * 256, ~1)   (* flattened node*256+byte *)
+      (* The trie, one array slot per node, so memory is linear in the total
+         pattern length. Node 0 is the root and 0 also stands for "none".
+         The children of a node are linked through [nextSib]; the root, which
+         most scan steps start from or fall back to, has a table as well. *)
+      val maxNodes = Vector.foldl (fn (len, a) => a + len) 1 patLen
+      val byteOf = CharArray.array (maxNodes, #"\000")   (* edge from the parent *)
+      val firstChild = Array.array (maxNodes, 0)
+      val nextSib = Array.array (maxNodes, 0)
+      val rootChild = Array.array (256, 0)
+      (* the node for the longest proper suffix that is in the trie *)
       val fail = Array.array (maxNodes, 0)
-      (* output: pattern indices ending exactly at this node *)
+      (* patterns ending exactly at this node, and the nearest node along the
+         fail links where some pattern ends *)
       val out = Array.array (maxNodes, [] : int list)
+      val outLink = Array.array (maxNodes, 0)
       val nodeCount = ref 1
-      fun g (node, c) = Array.sub (goto, node * 256 + c)
-      fun setG (node, c, v) = Array.update (goto, node * 256 + c, v)
+
+      fun child (0, c) = Array.sub (rootChild, Char.ord c)
+        | child (node, c) =
+            let
+              fun find 0 = 0
+                | find k = if CharArray.sub (byteOf, k) = c then k
+                           else find (Array.sub (nextSib, k))
+            in find (Array.sub (firstChild, node)) end
+
+      fun addChild (node, c) =
+        let val k = !nodeCount
+        in
+          nodeCount := k + 1;
+          CharArray.update (byteOf, k, c);
+          Array.update (nextSib, k, Array.sub (firstChild, node));
+          Array.update (firstChild, node, k);
+          if node = 0 then Array.update (rootChild, Char.ord c, k) else ();
+          k
+        end
 
       fun insert (pIdx, p) =
         if String.size p = 0 then ()   (* ignore empty patterns *)
@@ -236,68 +261,61 @@ struct
           let
             fun walk (node, k) =
               if k >= String.size p
-              then Array.update (out, node, Array.sub (out, node) @ [pIdx])
+              then Array.update (out, node, pIdx :: Array.sub (out, node))
               else
-                let val c = ordAt (p, k)
+                let val c = String.sub (p, k)
                 in
-                  if g (node, c) = ~1
-                  then (setG (node, c, !nodeCount); nodeCount := !nodeCount + 1) else ();
-                  walk (g (node, c), k + 1)
+                  case child (node, c) of
+                    0 => walk (addChild (node, c), k + 1)
+                  | node' => walk (node', k + 1)
                 end
           in walk (0, 0) end
-      val () = Vector.appi (fn (i, p) => insert (i, p)) pv
+      val () = Vector.appi insert pv
 
-      (* BFS to build fail links and merge outputs. The automaton is completed
-         to a full goto function: every (node, byte) has a defined successor
-         (root self-loops on misses), so scanning never falls off. *)
-      val () =
+      (* automaton step: on a miss, retry from ever shorter suffixes *)
+      fun next (node, c) =
+        case child (node, c) of
+          0 => if node = 0 then 0 else next (Array.sub (fail, node), c)
+        | node' => node'
+
+      (* fail and output links, one trie level at a time: a node's links only
+         depend on shallower nodes *)
+      fun link (node, below) =
         let
-          (* depth-1 nodes fail to root; collect them as the initial frontier *)
-          fun initRoot (c, acc) =
-            if c >= 256 then List.rev acc
-            else
-              (case g (0, c) of
-                 ~1 => (setG (0, c, 0); initRoot (c + 1, acc))
-               | s  => (Array.update (fail, s, 0); initRoot (c + 1, s :: acc)))
-          (* process a node: returns the children discovered (next frontier) *)
-          fun edges (node, c, kids) =
-            if c >= 256 then List.rev kids
-            else
-              let val s = g (node, c)
-              in
-                if s = ~1
-                then (setG (node, c, g (Array.sub (fail, node), c)); edges (node, c + 1, kids))
-                else
-                  let val f = g (Array.sub (fail, node), c)
-                  in
-                    Array.update (fail, s, f);
-                    Array.update (out, s, Array.sub (out, s) @ Array.sub (out, f));
-                    edges (node, c + 1, s :: kids)
-                  end
-              end
-          fun bfs [] = ()
-            | bfs (node :: rest) = bfs (rest @ edges (node, 0, []))
-        in bfs (initRoot (0, [])) end
+          fun kids (0, acc) = acc
+            | kids (k, acc) =
+                let
+                  val f = if node = 0 then 0
+                          else next (Array.sub (fail, node), CharArray.sub (byteOf, k))
+                in
+                  Array.update (fail, k, f);
+                  Array.update (outLink, k,
+                                if List.null (Array.sub (out, f)) then Array.sub (outLink, f)
+                                else f);
+                  kids (Array.sub (nextSib, k), k :: acc)
+                end
+        in kids (Array.sub (firstChild, node), below) end
+      fun levels [] = ()
+        | levels nodes = levels (List.foldl link [] nodes)
+      val () = levels [0]
 
       (* scan text *)
       fun scan (i, node, acc) =
         if i >= String.size text then acc
         else
           let
-            val node' = g (node, ordAt (text, i))
-            val hits = List.map (fn p => (p, i - Vector.sub (patLen, p) + 1))
-                                (Array.sub (out, node'))
-          in scan (i + 1, node', hits @ acc) end
-      val raw = scan (0, 0, [])
-      (* dedupe + sort by (startPos, patternIndex) *)
+            val node' = next (node, String.sub (text, i))
+            fun hits (0, acc) = acc
+              | hits (k, acc) =
+                  hits (Array.sub (outLink, k),
+                        List.foldl (fn (p, a) => (p, i - Vector.sub (patLen, p) + 1) :: a)
+                                   acc (Array.sub (out, k)))
+          in scan (i + 1, node', hits (node', acc)) end
+      (* sort by (startPos, patternIndex) *)
       fun cmp ((p1, s1), (p2, s2)) =
         case Int.compare (s1, s2) of EQUAL => Int.compare (p1, p2) | o' => o'
-      val sorted = mergeSort cmp raw
-      fun dedup (x :: y :: rest) = if x = y then dedup (y :: rest) else x :: dedup (y :: rest)
-        | dedup xs = xs
     in
-      ignore np;
-      dedup sorted
+      mergeSort cmp (scan (0, 0, []))
     end
 
   (* ---------------------------------------------------------------- *)
