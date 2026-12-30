@@ -143,6 +143,27 @@ struct
                    (SA.ahoCorasick pats text = naivePairs pats text))
           acCases
 
+      val () = section "Aho-Corasick: large and generated dictionaries"
+      (* a table of 256 entries per pattern byte would need 2^31 slots here *)
+      val huge = CharVector.tabulate (8388607, fn _ => #"a")
+      val () = check "8388607-byte pattern, empty text"
+                 ((SA.ahoCorasick [huge] "" = []) handle _ => false)
+      (* linear congruential generator, small enough for a 32-bit int *)
+      val seed = ref 1
+      fun rand n = (seed := (!seed * 137 + 187) mod 65536; (!seed div 16) mod n)
+      fun word (alphabet, len) =
+        CharVector.tabulate (len, fn _ => String.sub (alphabet, rand (String.size alphabet)))
+      fun generated (count, alphabet, maxLen, textLen) =
+        let val pats = List.tabulate (count, fn _ => word (alphabet, rand (maxLen + 1)))
+            val text = word (alphabet, textLen)
+        in SA.ahoCorasick pats text = naivePairs pats text end
+      val () = check "2000 patterns = naive" (generated (2000, "abcd", 8, 300))
+      val () = check "duplicates, nesting, empties = naive"
+                 (List.all (fn _ => generated (12, "ab", 5, 40)) (List.tabulate (50, fn i => i)))
+      val () = check "bytes 0 and 255 = naive"
+                 (List.all (fn _ => generated (6, "\000\255\128", 3, 40))
+                           (List.tabulate (20, fn i => i)))
+
       val () = section "Manacher: reference vectors"
       val m1 = SA.manacher "babad"
       val () = checkString "babad longest" ("bab", #longest m1)

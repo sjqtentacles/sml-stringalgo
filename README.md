@@ -114,14 +114,14 @@ examples/
   demo.sml         matching + Aho-Corasick + Manacher walkthrough
 test/
   harness.sml      shared assertion harness
-  test.sml         CLRS/GfG/CP reference vectors + cross-checks (112 checks)
+  test.sml         CLRS/GfG/CP reference vectors + cross-checks (116 checks)
   entry.sml / main.sml
 tools/polybuild    Poly/ML build wrapper
 ```
 
 ## Tests
 
-112 deterministic checks. Reference vectors: `"AABA"` in `"AABAACAADAABAABA"`
+116 deterministic checks. Reference vectors: `"AABA"` in `"AABAACAADAABAABA"`
 → `[0,9,12]`, overlapping `"aa"` in `"aaaa"` → `[0,1,2]`; the Z-function of
 `"aaabaab"` → `[7,2,1,0,2,1,0]`; Aho-Corasick of `["he","she","his","hers"]`
 over `"ushers"` finding she@1, he@2, hers@2; Manacher on `"babad"` → `"bab"`,
@@ -129,8 +129,9 @@ over `"ushers"` finding she@1, he@2, hers@2; Manacher on `"babad"` → `"bab"`,
 matchers (`kmp`, `boyerMoore`, `rabinKarp`) are cross-checked against a naive
 scanner and against each other on many inputs (including embedded NULs and
 high bytes), Aho-Corasick is cross-checked per-pattern against the naive
-scanner, and Manacher's reported length is checked against its radii. Run
-`make all-tests` to verify identical output under both compilers.
+scanner (also on generated dictionaries of up to 2,000 patterns), and
+Manacher's reported length is checked against its radii. Run `make all-tests`
+to verify identical output under both compilers.
 
 ## License
 
